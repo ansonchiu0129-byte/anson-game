@@ -1,0 +1,427 @@
+<!doctype html>
+<html lang="zh-HK">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Canvas 2D 射擊遊戲</title>
+  <style>
+    :root {
+      --bg: #080b1a;
+      --panel: #11162a;
+      --accent: #38d9ff;
+      --danger: #ff5d7a;
+      --text: #e9f1ff;
+    }
+
+    * { box-sizing: border-box; }
+
+    body {
+      margin: 0;
+      font-family: "Segoe UI", "Noto Sans TC", "PingFang TC", sans-serif;
+      background: radial-gradient(circle at top, #141b3a 0%, var(--bg) 60%);
+      color: var(--text);
+      display: grid;
+      place-items: center;
+      min-height: 100vh;
+    }
+
+    .game-wrap {
+      position: relative;
+      width: min(92vw, 900px);
+      aspect-ratio: 16 / 9;
+      border: 2px solid #2a355e;
+      border-radius: 12px;
+      overflow: hidden;
+      box-shadow: 0 20px 60px rgba(0, 0, 0, 0.45);
+      background: #050816;
+    }
+
+    canvas {
+      display: block;
+      width: 100%;
+      height: 100%;
+      background: linear-gradient(to bottom, #070a19 0%, #0b1432 100%);
+    }
+
+    .overlay {
+      position: absolute;
+      inset: 0;
+      display: none;
+      align-items: center;
+      justify-content: center;
+      flex-direction: column;
+      gap: 14px;
+      background: rgba(5, 8, 22, 0.72);
+      backdrop-filter: blur(2px);
+      text-align: center;
+      padding: 24px;
+    }
+
+    .overlay.show { display: flex; }
+
+    .overlay h1 {
+      margin: 0;
+      font-size: clamp(2rem, 4vw, 3rem);
+      color: var(--danger);
+      text-shadow: 0 3px 20px rgba(255, 93, 122, 0.35);
+    }
+
+    .overlay p {
+      margin: 0;
+      font-size: clamp(1rem, 2vw, 1.2rem);
+      opacity: 0.92;
+    }
+
+    button {
+      border: none;
+      background: linear-gradient(135deg, #37d7ff, #2d8bff);
+      color: #001329;
+      font-weight: 700;
+      font-size: 1rem;
+      padding: 12px 24px;
+      border-radius: 10px;
+      cursor: pointer;
+      transition: transform .12s ease, filter .12s ease;
+    }
+
+    button:hover { transform: translateY(-1px); filter: brightness(1.06); }
+    button:active { transform: translateY(1px) scale(0.99); }
+  </style>
+</head>
+<body>
+  <div class="game-wrap">
+    <canvas id="gameCanvas" width="960" height="540" aria-label="2D 射擊遊戲畫布"></canvas>
+
+    <div id="gameOverOverlay" class="overlay" role="dialog" aria-modal="true" aria-labelledby="gameOverTitle">
+      <h1 id="gameOverTitle">Game Over</h1>
+      <p id="finalScoreText">你的分數：0</p>
+      <button id="restartBtn" type="button">重新開始</button>
+    </div>
+  </div>
+
+  <script>
+    (() => {
+      const canvas = document.getElementById('gameCanvas');
+      const ctx = canvas.getContext('2d');
+      const overlay = document.getElementById('gameOverOverlay');
+      const finalScoreText = document.getElementById('finalScoreText');
+      const restartBtn = document.getElementById('restartBtn');
+
+      const keys = { left: false, right: false, shoot: false };
+      const state = {
+        running: true,
+        score: 0,
+        lives: 3,
+        spawnTimer: 0,
+        spawnInterval: 0.8,
+        shootTimer: 0,
+        bullets: [],
+        enemies: [],
+        particles: [],
+        stars: []
+      };
+
+      const player = {
+        w: 52,
+        h: 28,
+        x: canvas.width / 2 - 26,
+        y: canvas.height - 56,
+        speed: 420
+      };
+
+      const rand = (min, max) => Math.random() * (max - min) + min;
+      const clamp = (n, a, b) => Math.max(a, Math.min(b, n));
+
+      function initStars() {
+        state.stars = Array.from({ length: 120 }, () => ({
+          x: rand(0, canvas.width),
+          y: rand(0, canvas.height),
+          r: rand(0.5, 1.8),
+          spd: rand(14, 40),
+          alpha: rand(0.2, 0.85)
+        }));
+      }
+
+      function resetGame() {
+        state.running = true;
+        state.score = 0;
+        state.lives = 3;
+        state.spawnTimer = 0;
+        state.spawnInterval = 0.8;
+        state.shootTimer = 0;
+        state.bullets.length = 0;
+        state.enemies.length = 0;
+        state.particles.length = 0;
+        player.x = canvas.width / 2 - player.w / 2;
+        overlay.classList.remove('show');
+      }
+
+      function spawnEnemy() {
+        const size = rand(24, 44);
+        const speedBoost = Math.min(4.8, state.score / 280);
+        state.enemies.push({
+          x: rand(0, canvas.width - size),
+          y: -size,
+          size,
+          speed: rand(80, 145) + speedBoost * 50,
+          wiggle: rand(0, Math.PI * 2),
+          hp: 1
+        });
+      }
+
+      function shoot() {
+        state.bullets.push({
+          x: player.x + player.w / 2 - 2,
+          y: player.y - 12,
+          w: 4,
+          h: 12,
+          speed: 560
+        });
+      }
+
+      function explode(x, y, color = '#ffd166') {
+        for (let i = 0; i < 18; i++) {
+          const a = rand(0, Math.PI * 2);
+          const s = rand(70, 210);
+          state.particles.push({
+            x,
+            y,
+            vx: Math.cos(a) * s,
+            vy: Math.sin(a) * s,
+            life: rand(0.25, 0.55),
+            age: 0,
+            size: rand(2, 5),
+            color
+          });
+        }
+      }
+
+      function hit(a, b) {
+        return a.x < b.x + b.w && a.x + a.w > b.x && a.y < b.y + b.h && a.y + a.h > b.y;
+      }
+
+      function endGame() {
+        state.running = false;
+        finalScoreText.textContent = `你的分數：${state.score}`;
+        overlay.classList.add('show');
+      }
+
+      function update(dt) {
+        if (!state.running) return;
+
+        // 背景星點
+        state.stars.forEach(s => {
+          s.y += s.spd * dt;
+          if (s.y > canvas.height + s.r) {
+            s.y = -s.r;
+            s.x = rand(0, canvas.width);
+          }
+        });
+
+        // 玩家移動
+        let dir = 0;
+        if (keys.left) dir -= 1;
+        if (keys.right) dir += 1;
+        player.x += dir * player.speed * dt;
+        player.x = clamp(player.x, 0, canvas.width - player.w);
+
+        // 射擊節流
+        state.shootTimer -= dt;
+        if (keys.shoot && state.shootTimer <= 0) {
+          shoot();
+          state.shootTimer = 0.18;
+        }
+
+        // 生成敵人
+        state.spawnTimer += dt;
+        const dynamicInterval = clamp(0.8 - state.score * 0.0013, 0.22, 0.8);
+        if (state.spawnTimer >= dynamicInterval) {
+          state.spawnTimer = 0;
+          spawnEnemy();
+        }
+
+        // 更新子彈
+        for (let i = state.bullets.length - 1; i >= 0; i--) {
+          const b = state.bullets[i];
+          b.y -= b.speed * dt;
+          if (b.y + b.h < 0) state.bullets.splice(i, 1);
+        }
+
+        // 更新敵人 + 碰撞
+        for (let i = state.enemies.length - 1; i >= 0; i--) {
+          const e = state.enemies[i];
+          e.y += e.speed * dt;
+          e.x += Math.sin((performance.now() / 500) + e.wiggle) * 18 * dt;
+          e.x = clamp(e.x, 0, canvas.width - e.size);
+
+          const enemyBox = { x: e.x, y: e.y, w: e.size, h: e.size };
+
+          // 玩家碰撞
+          const playerBox = { x: player.x, y: player.y, w: player.w, h: player.h };
+          if (hit(enemyBox, playerBox)) {
+            explode(e.x + e.size / 2, e.y + e.size / 2, '#ff5d7a');
+            state.enemies.splice(i, 1);
+            state.lives -= 1;
+            if (state.lives <= 0) {
+              endGame();
+            }
+            continue;
+          }
+
+          // 掉到底線
+          if (e.y > canvas.height) {
+            state.enemies.splice(i, 1);
+            state.lives -= 1;
+            if (state.lives <= 0) {
+              endGame();
+            }
+            continue;
+          }
+
+          // 子彈碰撞
+          for (let j = state.bullets.length - 1; j >= 0; j--) {
+            const b = state.bullets[j];
+            if (hit({ x: b.x, y: b.y, w: b.w, h: b.h }, enemyBox)) {
+              state.bullets.splice(j, 1);
+              state.enemies.splice(i, 1);
+              explode(e.x + e.size / 2, e.y + e.size / 2, '#ffd166');
+              state.score += 10;
+              break;
+            }
+          }
+        }
+
+        // 更新爆炸粒子
+        for (let i = state.particles.length - 1; i >= 0; i--) {
+          const p = state.particles[i];
+          p.age += dt;
+          p.x += p.vx * dt;
+          p.y += p.vy * dt;
+          p.vx *= 0.97;
+          p.vy *= 0.97;
+          if (p.age >= p.life) state.particles.splice(i, 1);
+        }
+      }
+
+      function drawPlayer() {
+        const x = player.x, y = player.y, w = player.w, h = player.h;
+
+        // 機翼
+        ctx.fillStyle = '#2b9ef9';
+        ctx.beginPath();
+        ctx.moveTo(x, y + h);
+        ctx.lineTo(x + w * 0.25, y + h * 0.2);
+        ctx.lineTo(x + w * 0.75, y + h * 0.2);
+        ctx.lineTo(x + w, y + h);
+        ctx.closePath();
+        ctx.fill();
+
+        // 機身
+        ctx.fillStyle = '#74d7ff';
+        ctx.beginPath();
+        ctx.moveTo(x + w * 0.5, y);
+        ctx.lineTo(x + w * 0.25, y + h * 0.85);
+        ctx.lineTo(x + w * 0.75, y + h * 0.85);
+        ctx.closePath();
+        ctx.fill();
+
+        // 駕駛艙
+        ctx.fillStyle = '#ffffff';
+        ctx.fillRect(x + w * 0.44, y + h * 0.28, w * 0.12, h * 0.2);
+      }
+
+      function drawEnemy(e) {
+        const x = e.x, y = e.y, s = e.size;
+        ctx.fillStyle = '#9dff6b';
+        ctx.fillRect(x, y, s, s);
+        ctx.fillStyle = '#2c4d23';
+        ctx.fillRect(x + s * 0.18, y + s * 0.24, s * 0.18, s * 0.18);
+        ctx.fillRect(x + s * 0.64, y + s * 0.24, s * 0.18, s * 0.18);
+        ctx.fillStyle = '#4d1130';
+        ctx.fillRect(x + s * 0.3, y + s * 0.62, s * 0.4, s * 0.12);
+      }
+
+      function render() {
+        ctx.clearRect(0, 0, canvas.width, canvas.height);
+
+        // 背景星空
+        for (const s of state.stars) {
+          ctx.globalAlpha = s.alpha;
+          ctx.fillStyle = '#d9e8ff';
+          ctx.beginPath();
+          ctx.arc(s.x, s.y, s.r, 0, Math.PI * 2);
+          ctx.fill();
+        }
+        ctx.globalAlpha = 1;
+
+        // 子彈
+        ctx.fillStyle = '#ffe066';
+        for (const b of state.bullets) {
+          ctx.fillRect(b.x, b.y, b.w, b.h);
+        }
+
+        // 敵人
+        for (const e of state.enemies) {
+          drawEnemy(e);
+        }
+
+        // 粒子
+        for (const p of state.particles) {
+          const t = 1 - p.age / p.life;
+          ctx.globalAlpha = Math.max(0, t);
+          ctx.fillStyle = p.color;
+          ctx.fillRect(p.x, p.y, p.size, p.size);
+        }
+        ctx.globalAlpha = 1;
+
+        drawPlayer();
+
+        // HUD
+        ctx.fillStyle = 'rgba(6, 10, 30, 0.68)';
+        ctx.fillRect(10, 10, 240, 52);
+        ctx.strokeStyle = 'rgba(100, 160, 255, 0.5)';
+        ctx.strokeRect(10, 10, 240, 52);
+
+        ctx.fillStyle = '#eaf3ff';
+        ctx.font = 'bold 22px Segoe UI, Noto Sans TC, sans-serif';
+        ctx.fillText(`分數: ${state.score}`, 22, 32);
+        ctx.fillStyle = '#ffb3c1';
+        ctx.font = 'bold 20px Segoe UI, Noto Sans TC, sans-serif';
+        ctx.fillText(`生命: ${'❤'.repeat(state.lives)}`, 22, 55);
+      }
+
+      let last = performance.now();
+      function loop(now) {
+        const dt = Math.min(0.033, (now - last) / 1000);
+        last = now;
+        update(dt);
+        render();
+        requestAnimationFrame(loop);
+      }
+
+      window.addEventListener('keydown', (e) => {
+        const k = e.key.toLowerCase();
+        if (k === 'arrowleft' || k === 'a') keys.left = true;
+        if (k === 'arrowright' || k === 'd') keys.right = true;
+        if (e.code === 'Space') {
+          keys.shoot = true;
+          e.preventDefault();
+        }
+      });
+
+      window.addEventListener('keyup', (e) => {
+        const k = e.key.toLowerCase();
+        if (k === 'arrowleft' || k === 'a') keys.left = false;
+        if (k === 'arrowright' || k === 'd') keys.right = false;
+        if (e.code === 'Space') keys.shoot = false;
+      });
+
+      restartBtn.addEventListener('click', resetGame);
+
+      initStars();
+      resetGame();
+      requestAnimationFrame(loop);
+    })();
+  </script>
+</body>
+</html>
